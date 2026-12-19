@@ -597,6 +597,25 @@ function buildBouquet(seed) {
   buildWrap(put(RAMP_WRAP), rnd);
   buildBow(put(RAMP_RIBBON), rnd);
 
+  // The paper is opaque: anything of the flower mass that would fall below the
+  // rim and outside the cone surface is dropped, so no petal can show through
+  // the front face of the wrap. Blooms above the rim still overflow it.
+  // The cone's panels alternate between an outer radius (0.78) and an inset one
+  // (0.60), so the innermost surface is what the blooms have to clear. Anything
+  // below the rim outside that surface is dropped: no petal can sit on the paper.
+  const RIM_Y = 0.66;
+  const coneR = (y) => {
+    const yl = (y - WRAP_DY) / WRAP_S;
+    const u = clamp((yl + 1.12) / 1.32, 0, 1);
+    return (0.05 + 0.55 * Math.pow(u, 0.86)) * WRAP_S;
+  };
+  const bloomBag = {
+    add(x, y, z, col, shade) {
+      if (y < RIM_Y && Math.hypot(x, z) > coneR(y) - 0.02) return;
+      bag.add(x, y, z, col, shade);
+    },
+  };
+
   // dark olive-brown mass behind the blooms: the gaps read as shadow, not daylight
   const CY = 1.34, RA = 0.62, RB = 1.06;
   for (let i = 0; i < 15000; i++) {
@@ -624,7 +643,7 @@ function buildBouquet(seed) {
     // each bloom looks outward from the mass centre, tilted up a little
     const outv = norm3([ox / RA, (oy - CY) / RB * 0.55 + 0.55, oz / RA]);
     const o = [ox, oy, oz];
-    buildLily(bag, rnd, o, outv, rnd() * 6.28, size, 0.92 + 0.16 * rnd());
+    buildLily(bloomBag, rnd, o, outv, rnd() * 6.28, size, 0.92 + 0.16 * rnd());
     const reach = 0.62 * size;
     if (oy - reach * 0.8 < fMinY) fMinY = oy - reach * 0.8;
     if (oy + reach * 0.9 > fMaxY) fMaxY = oy + reach * 0.9;
@@ -913,10 +932,10 @@ function mountBouquet(canvas, opts) {
 
   function flightPos(t) {
     const a = t * 0.40 + 0.85 * Math.sin(t * 0.21) + 0.55;
-    const R = (1.10 + 0.06 * Math.sin(t * 0.26 + 1.1)) * bfScale;
+    const R = (0.95 + 0.06 * Math.sin(t * 0.26 + 1.1)) * bfScale;
     return [
       Math.cos(a) * R,
-      1.30 + 0.18 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
+      1.78 + 0.16 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
       Math.sin(a) * R * 0.96,
     ];
   }
@@ -1008,7 +1027,7 @@ function mountBouquet(canvas, opts) {
     gl.useProgram(bfProg);
     gl.uniformMatrix4fv(bu.proj, false, bfProj);
     gl.uniformMatrix4fv(bu.view, false, bfView);
-    const bs = 0.82;
+    const bs = 0.95;
     gl.uniform3fv(bu.r, [r2[0] * bs, r2[1] * bs, r2[2] * bs]);
     gl.uniform3fv(bu.u, [u2[0] * bs, u2[1] * bs, u2[2] * bs]);
     gl.uniform3fv(bu.f, [f[0] * bs, f[1] * bs, f[2] * bs]);
