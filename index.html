@@ -107,8 +107,19 @@ const RAMP_STAMEN = [
   [0.48, 0.50, 0.34], [0.66, 0.70, 0.50], [0.82, 0.85, 0.64], [0.93, 0.94, 0.78],
 ];
 const RAMP_ANTHER = [[0.58, 0.20, 0.02], [0.80, 0.36, 0.04], [0.96, 0.52, 0.08], [1.00, 0.70, 0.18]];
+const RAMP_WRAP = [
+  [0.26, 0.10, 0.14], [0.38, 0.15, 0.20], [0.51, 0.22, 0.28], [0.64, 0.31, 0.36],
+  [0.76, 0.42, 0.46], [0.87, 0.54, 0.57], [0.95, 0.66, 0.67], [1.00, 0.78, 0.77],
+  [1.00, 0.88, 0.86], [1.00, 0.96, 0.93],
+];
+const RAMP_RIBBON = [
+  [0.24, 0.19, 0.21], [0.36, 0.30, 0.31], [0.50, 0.43, 0.44], [0.64, 0.57, 0.57],
+  [0.78, 0.71, 0.71], [0.90, 0.85, 0.83], [0.99, 0.95, 0.92], [1.00, 0.99, 0.97],
+];
 const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const SP = 0.017;
+
+const lum3 = (c) => 0.32 * c[0] + 0.52 * c[1] + 0.16 * c[2];
 
 function rampPick(ramp, tone, x, y, z) {
   const n = ramp.length - 1;
@@ -571,9 +582,20 @@ function axisFrom(yaw, tilt) {
 
 function buildBouquet(seed) {
   const rnd = mulberry32(seed || 20241219);
-  const bag = new Bag(160000);
+  const bag = new Bag(260000);
 
-  // close crop on the blooms: no paper or ribbon in frame
+  // paper cone and crossed ribbon, built in their own local frame then scaled
+  // and lifted so the cone holds the blooms. Colours go through the ordered
+  // ramps so the paper and ribbon dither in the same voxel language as petals.
+  const WRAP_S = 0.92, WRAP_DY = 0.436;
+  const put = (ramp) => ({
+    add(x, y, z, col, sh) {
+      const X = x * WRAP_S, Y = y * WRAP_S + WRAP_DY, Z = z * WRAP_S;
+      bag.add(X, Y, Z, rampPick(ramp, lum3(col) * (sh === undefined ? 1 : sh), X, Y, Z), 1);
+    },
+  });
+  buildWrap(put(RAMP_WRAP), rnd);
+  buildBow(put(RAMP_RIBBON), rnd);
 
   // dark olive-brown mass behind the blooms: the gaps read as shadow, not daylight
   const CY = 1.34, RA = 0.62, RB = 1.06;
@@ -611,9 +633,9 @@ function buildBouquet(seed) {
   }
 
   const data = finish(bag, rnd);
-  data.frameCY = (fMinY + fMaxY) / 2;
-  data.frameH = (fMaxY - fMinY) / 2 * 0.94;
-  data.frameW = fMaxR * 0.94;
+  data.frameCY = (data.minY + data.maxY) / 2;
+  data.frameH = (data.maxY - data.minY) / 2;
+  data.frameW = data.halfW * 1.02;
   return data;
 }
 
@@ -883,7 +905,7 @@ function mountBouquet(canvas, opts) {
   };
 
   // ---------------------------------------------------------- butterfly flight
-  const BF_Y = 0.62;                  // perch height, on the paper below the blooms
+  const BF_Y = 0.24;                  // perch height, on the paper below the blooms
   const BF_CYC = 31.0;                // one flight cycle, seconds
   const BF_A0 = 18.4, BF_A1 = 21.2;   // settle down
   const BF_T0 = 24.8, BF_T1 = 27.9;   // take off again
@@ -891,17 +913,17 @@ function mountBouquet(canvas, opts) {
 
   function flightPos(t) {
     const a = t * 0.40 + 0.85 * Math.sin(t * 0.21) + 0.55;
-    const R = (1.34 + 0.10 * Math.sin(t * 0.26 + 1.1)) * bfScale;
+    const R = (1.10 + 0.06 * Math.sin(t * 0.26 + 1.1)) * bfScale;
     return [
       Math.cos(a) * R,
-      1.88 + 0.16 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
+      1.30 + 0.18 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
       Math.sin(a) * R * 0.96,
     ];
   }
 
   function perchOf(camYaw) {
     const ang = camYaw + 0.62;
-    const yBot = -1.12, yTop = 0.20, rBot = 0.05, rOut = 0.96;
+    const yBot = -0.59, yTop = 0.62, rBot = 0.046, rOut = 0.72;
     const uu = clamp((BF_Y - yBot) / (yTop - yBot), 0, 1);
     const r = (rBot + (rOut - rBot) * Math.pow(uu, 0.86)) * 1.02;
     const drdy = ((rOut - rBot) * 0.86 * Math.pow(uu, -0.14)) / (yTop - yBot);
@@ -986,7 +1008,7 @@ function mountBouquet(canvas, opts) {
     gl.useProgram(bfProg);
     gl.uniformMatrix4fv(bu.proj, false, bfProj);
     gl.uniformMatrix4fv(bu.view, false, bfView);
-    const bs = 0.62;
+    const bs = 0.82;
     gl.uniform3fv(bu.r, [r2[0] * bs, r2[1] * bs, r2[2] * bs]);
     gl.uniform3fv(bu.u, [u2[0] * bs, u2[1] * bs, u2[2] * bs]);
     gl.uniform3fv(bu.f, [f[0] * bs, f[1] * bs, f[2] * bs]);
@@ -1056,7 +1078,7 @@ function mountBouquet(canvas, opts) {
     gl.bindVertexArray(null);
 
     bfProj = projM; bfView = viewM;
-    bfScale = clamp(0.52 + 0.48 * (aspect / 1.25), 0.62, 1.0);
+    bfScale = clamp(0.70 + 0.50 * (aspect / 1.25), 0.75, 1.15);
     drawButterfly(still ? 1000 : time, yaw);
   }
 
@@ -1123,7 +1145,7 @@ function mountBouquet(canvas, opts) {
 const canvas = document.getElementById('stage');
 let scene = null;
 try { const qs = new URLSearchParams(location.search);
-  scene = mountBouquet(canvas, { mode: 'bouquet', seed: 20241219, zoom: 0.80, startAt: parseFloat(qs.get('t') || '0') || 0 }); } catch (e) { console.error(e); }
+  scene = mountBouquet(canvas, { mode: 'bouquet', seed: 20241219, zoom: 1.14, startAt: parseFloat(qs.get('t') || '0') || 0 }); } catch (e) { console.error(e); }
 if (!scene) {
   document.body.innerHTML = '<p style="position:fixed;inset:0;display:grid;place-items:center;color:#c78ea2;font:14px monospace;text-align:center;padding:24px">This browser cannot draw WebGL2.</p>';
 }
