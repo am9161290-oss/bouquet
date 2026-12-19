@@ -1,0 +1,1144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A pixel bouquet</title>
+<meta name="description" content="A voxel bouquet of pink lilies and roses that gathers itself out of the dark and turns slowly.">
+<meta name="theme-color" content="#000000">
+<!-- Link preview. Replace YOUR-DOMAIN-HERE with the domain you host this on,
+     keep the rest of the path. Some apps (WhatsApp, iMessage) need the full URL. -->
+<meta property="og:type" content="website">
+<meta property="og:title" content="A pixel bouquet">
+<meta property="og:description" content="Pink lilies and roses, built out of voxels, gathering themselves out of the dark.">
+<meta property="og:image" content="https://am9161290-oss.github.io/bouquet/og-rose.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A single pink rose made of voxels on a black background">
+<meta property="og:url" content="https://am9161290-oss.github.io/bouquet/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="A pixel bouquet">
+<meta name="twitter:description" content="Pink lilies and roses, built out of voxels, gathering themselves out of the dark.">
+<meta name="twitter:image" content="https://am9161290-oss.github.io/bouquet/og-rose.jpg">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { -webkit-tap-highlight-color: transparent; }
+  #stage { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+  .glow {
+    position: fixed; left: 50%; top: 48%; width: min(120vw, 900px); aspect-ratio: 1;
+    transform: translate(-50%, -50%); pointer-events: none;
+    background: radial-gradient(circle, rgba(233,120,164,0.13) 0%, rgba(120,20,60,0.05) 42%, rgba(0,0,0,0) 68%);
+    filter: blur(6px);
+  }
+  .hint {
+    position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%);
+    font: 400 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .22em;
+    text-transform: uppercase; color: #8a6572; opacity: 0; pointer-events: none;
+    animation: hint 6s ease forwards;
+  }
+  @keyframes hint { 0%,12% { opacity: 0 } 26%,64% { opacity: .8 } 100% { opacity: 0 } }
+  .replay {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 8px 13px;
+    background: rgba(255,255,255,.03); border: 1px solid rgba(233,120,164,.22);
+    border-radius: 999px; color: #c78ea2; font: 500 11px/1 ui-monospace, Menlo, monospace;
+    letter-spacing: .14em; text-transform: uppercase; cursor: pointer;
+  }
+  .replay:hover { background: rgba(233,120,164,.10); color: #f0b7c8; }
+  .replay:focus-visible { outline: 2px solid #e978a4; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .hint { animation: none; opacity: .5 } }
+</style>
+</head>
+<body>
+<div class="glow"></div>
+<canvas id="stage" aria-label="A 3D voxel bouquet of pink lilies and roses, turning slowly"></canvas>
+<p class="hint">drag to turn</p>
+<button class="replay" id="replay" type="button">AGAIN</button>
+<noscript><p style="position:fixed;inset:0;display:grid;place-items:center;color:#c78ea2;font:14px monospace;text-align:center;padding:24px">This bouquet needs JavaScript and WebGL2 to draw itself.</p></noscript>
+<script type="module">
+// Procedural voxel bouquet. Original implementation.
+// Builds a point set of small cubes (flowers, wrap, ribbon) and renders it with
+// one instanced WebGL2 draw call, animating the cubes in from a particle cloud.
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const PI = Math.PI;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+
+// ---------------------------------------------------------------- palette
+const PAL = {
+  petalDeep: [0.60, 0.09, 0.30],
+  petalMid: [0.93, 0.27, 0.55],
+  petalLight: [0.98, 0.62, 0.78],
+  petalCream: [0.99, 0.94, 0.90],
+  speck: [0.52, 0.05, 0.28],
+  roseOuter: [0.97, 0.55, 0.72],
+  roseInner: [0.66, 0.10, 0.38],
+  creamOuter: [0.98, 0.86, 0.71],
+  creamInner: [0.78, 0.55, 0.38],
+  wrap: [0.84, 0.57, 0.64],
+  wrapLight: [0.96, 0.80, 0.84],
+  wrapDark: [0.52, 0.28, 0.36],
+  ribbon: [0.98, 0.95, 0.95],
+  ribbonShade: [0.78, 0.70, 0.74],
+  leafDark: [0.18, 0.30, 0.17],
+  leafMid: [0.42, 0.55, 0.33],
+  stem: [0.24, 0.42, 0.26],
+  stamen: [0.90, 0.90, 0.66],
+  anther: [0.80, 0.38, 0.10],
+  antherDark: [0.52, 0.17, 0.06],
+  // butterfly
+  bfDeep: [0.10, 0.20, 0.52],
+  bfWing1: [0.24, 0.50, 0.95],
+  bfWing2: [0.42, 0.72, 1.00],
+  bfPale: [0.72, 0.90, 1.00],
+  bfBody: [0.16, 0.22, 0.44],
+  bfBodyTop: [0.30, 0.40, 0.68],
+  bfNavy: [0.07, 0.11, 0.32],
+};
+
+const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const wrapAngle = (a) => { while (a > PI) a -= 2 * PI; while (a < -PI) a += 2 * PI; return a; };
+
+// ---------------------------------------------------------------- voxel bag
+class Bag {
+  constructor(cap) {
+    this.cap = cap || 120000;
+    this.p = new Float32Array(this.cap * 3);
+    this.c = new Float32Array(this.cap * 3);
+    this.n = 0;
+  }
+  add(x, y, z, col, shade) {
+    if (this.n >= this.cap) return;
+    const i = this.n * 3;
+    this.p[i] = x; this.p[i + 1] = y; this.p[i + 2] = z;
+    const s = shade === undefined ? 1 : shade;
+    this.c[i] = clamp(col[0] * s, 0, 1);
+    this.c[i + 1] = clamp(col[1] * s, 0, 1);
+    this.c[i + 2] = clamp(col[2] * s, 0, 1);
+    this.n++;
+  }
+}
+
+const LIGHT = (() => { const v = [-0.42, 0.72, 0.55]; const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; })();
+
+function shadeN(nx, ny, nz, lift) {
+  const l = Math.hypot(nx, ny, nz) || 1;
+  const d = (nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]) / l;
+  const base = lift === undefined ? 0.62 : lift;
+  return base + (1.18 - base) * Math.max(0, d) * 0.92;
+}
+
+// orthonormal frame from an axis
+function frame(ax, ay, az, roll) {
+  let zx = ax, zy = ay, zz = az;
+  const zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+  let ux = 0, uy = 1, uz = 0;
+  if (Math.abs(zy) > 0.985) { ux = 1; uy = 0; }
+  let xx = uy * zz - uz * zy, xy = uz * zx - ux * zz, xz = ux * zy - uy * zx;
+  const xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+  let yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  if (roll) {
+    const c = Math.cos(roll), s = Math.sin(roll);
+    const nx = xx * c + yx * s, ny = xy * c + yy * s, nz = xz * c + yz * s;
+    const mx = yx * c - xx * s, my = yy * c - xy * s, mz = yz * c - xz * s;
+    xx = nx; xy = ny; xz = nz; yx = mx; yy = my; yz = mz;
+  }
+  return { x: [xx, xy, xz], y: [yx, yy, yz], z: [zx, zy, zz] };
+}
+
+function place(F, o, lx, ly, lz) {
+  return [
+    o[0] + F.x[0] * lx + F.y[0] * ly + F.z[0] * lz,
+    o[1] + F.x[1] * lx + F.y[1] * ly + F.z[1] * lz,
+    o[2] + F.x[2] * lx + F.y[2] * ly + F.z[2] * lz,
+  ];
+}
+
+// ---------------------------------------------------------------- lily
+// Six lanceolate petals around a local +z axis, with stamens and a pistil.
+function buildLily(bag, rnd, origin, axis, roll, size, tone) {
+  const F = frame(axis[0], axis[1], axis[2], roll);
+  const L = 0.50 * size, W = 0.335 * size;
+  const sp = 0.0265;
+  const tint = tone === undefined ? 1 : tone;
+
+  for (let k = 0; k < 6; k++) {
+    const phi = (k * PI) / 3 + 0.13;
+    const ca = Math.cos(phi), sa = Math.sin(phi);
+    // petal tilt: alternate slightly for a natural spread
+    const lift = 0.26 + 0.09 * Math.sin(k * 2.1) - (k === 0 || k === 3 ? 0.10 : 0);
+    const bend = 0.035 + 0.015 * rnd();
+
+    for (let s = 0.035; s <= 1.0001; s += sp / L) {
+      const hw = W * Math.pow(Math.sin(PI * Math.pow(s, 0.72)), 0.72) * (1 - 0.1 * s);
+      if (hw < 0.004) continue;
+      const ux = L * s;
+      const ybend = lift * L * s * s;
+      const zcurl = -bend * L * s * s * s;
+      const steps = Math.max(1, Math.round((2 * hw) / sp));
+      for (let j = 0; j <= steps; j++) {
+        const t = -1 + (2 * j) / steps;
+        const uy = t * hw;
+        const cup = 0.014 * size * t * t * s + 0.008 * size * Math.sin(s * 6.2);
+        const lx = ux * ca - uy * sa;
+        const ly = ux * sa + uy * ca;
+        const lz = ybend + zcurl + cup;
+
+        // colour along the petal
+        let col = mix3([0.97, 0.93, 0.83], [0.99, 0.80, 0.86], smooth(0.02, 0.40, s));
+        col = mix3(col, [0.93, 0.36, 0.58], smooth(0.48, 1.0, s) * 0.85);
+        const edge = Math.abs(t);
+        col = mix3(col, [0.89, 0.28, 0.52], smooth(0.74, 1.0, edge) * 0.55 * smooth(0.22, 0.8, s));
+        if (s > 0.18 && s < 0.86 && edge < 0.82) {
+          const h = ((Math.sin(s * 91.7 + t * 37.3) * 43758.5) % 1 + 1) % 1;
+          if (h > 0.87) col = mix3(col, PAL.speck, 0.8);
+        }
+        col = [col[0] * tint, col[1] * tint, col[2] * tint];
+
+        // local normal: across the petal, lifted
+        const nx = -sa * Math.sign(t) * 0.55, ny = ca * Math.sign(t) * 0.55, nz = 0.85;
+        const sh = shadeN(F.x[0] * nx + F.y[0] * ny + F.z[0] * nz,
+                          F.x[1] * nx + F.y[1] * ny + F.z[1] * nz,
+                          F.x[2] * nx + F.y[2] * ny + F.z[2] * nz, 0.58);
+        const p = place(F, origin, lx, ly, lz);
+        bag.add(p[0], p[1], p[2], col, sh);
+      }
+    }
+  }
+
+  // stamens: filaments with anthers
+  for (let k = 0; k < 6; k++) {
+    const phi = (k * PI) / 3 + 0.55;
+    const ca = Math.cos(phi), sa = Math.sin(phi);
+    const len = 0.165 * size * (0.9 + 0.2 * rnd());
+    const splay = 0.30;
+    for (let i = 0; i <= 10; i++) {
+      const u = i / 10;
+      const r = splay * len * u * u;
+      const lx = ca * r, ly = sa * r, lz = len * u + 0.02;
+      const p = place(F, origin, lx, ly, lz);
+      bag.add(p[0], p[1], p[2], PAL.stamen, 0.95);
+    }
+    const tip = place(F, origin, ca * splay * len, sa * splay * len, len + 0.02);
+    for (let a = 0; a < 5; a++) {
+      const jx = (rnd() - 0.5) * 0.026 * size, jy = (rnd() - 0.5) * 0.026 * size, jz = (rnd() - 0.5) * 0.026 * size;
+      bag.add(tip[0] + jx, tip[1] + jy, tip[2] + jz, rnd() > 0.5 ? PAL.anther : PAL.antherDark, 0.9 + 0.2 * rnd());
+    }
+  }
+  // pistil
+  for (let i = 0; i <= 12; i++) {
+    const u = i / 12;
+    const p = place(F, origin, 0, 0, 0.03 + 0.26 * size * u);
+    bag.add(p[0], p[1], p[2], PAL.stamen, 1.0);
+  }
+}
+
+// ---------------------------------------------------------------- rose
+// Nested cups of petals; inner layers tighter and deeper, outer layers open.
+function buildRose(bag, rnd, origin, axis, roll, size, cream) {
+  const F = frame(axis[0], axis[1], axis[2], roll);
+  const sp = 0.0285;
+  const outer = cream ? PAL.creamOuter : PAL.roseOuter;
+  const inner = cream ? PAL.creamInner : PAL.roseInner;
+
+  const layers = [
+    { R: 0.028, y: -0.014, h: 0.048, n: 3, span: 1.70, flare: 0.22 },
+    { R: 0.062, y: -0.024, h: 0.082, n: 4, span: 1.80, flare: 0.34 },
+    { R: 0.100, y: -0.034, h: 0.112, n: 5, span: 1.90, flare: 0.46 },
+    { R: 0.140, y: -0.042, h: 0.136, n: 6, span: 2.00, flare: 0.58 },
+    { R: 0.180, y: -0.048, h: 0.150, n: 7, span: 2.10, flare: 0.66 },
+  ];
+
+  for (let k = 0; k < layers.length; k++) {
+    const Ly = layers[k];
+    const R = Ly.R * size, H = Ly.h * size;
+    const vsteps = Math.max(2, Math.round(H / sp));
+    const half = Ly.span / 2;
+    for (let p = 0; p < Ly.n; p++) {
+      const phi0 = (p * 2 * PI) / Ly.n + k * 0.62 + 0.11;
+      const usteps = Math.max(4, Math.round((R * Ly.span) / sp));
+      for (let a = 0; a <= usteps; a++) {
+        const u = -1 + (2 * a) / usteps;              // across the petal
+        const phi = phi0 + u * half;
+        for (let b = 0; b <= vsteps; b++) {
+          const v = b / vsteps;                        // base -> tip
+          const cup = -0.30 * u * u * (1 - 0.25 * v);
+          const r = R * (0.60 + (Ly.flare + cup) * v) * (1 + 0.04 * Math.sin(u * 7.0));
+          const y = Ly.y * size + H * v * (1 - 0.30 * u * u);
+          const lx = Math.cos(phi) * r;
+          const ly = Math.sin(phi) * r;
+          const lz = y;
+          const nx = Math.cos(phi), ny = Math.sin(phi), nz = 0.35 + 0.5 * (1 - v);
+
+          let col = mix3(inner, outer, clamp(k / 4 + 0.14 * v - 0.12 * Math.abs(u), 0, 1));
+          const j = ((Math.sin(phi * 23.1 + v * 41.7 + p * 3.1) * 24634.6) % 1 + 1) % 1;
+          col = [col[0] * (0.94 + 0.12 * j), col[1] * (0.94 + 0.12 * j), col[2] * (0.94 + 0.12 * j)];
+          if (v > 0.82 && Math.abs(u) > 0.55) col = mix3(col, cream ? [0.99, 0.96, 0.92] : PAL.petalLight, 0.45);
+
+          const sh = shadeN(F.x[0] * nx + F.y[0] * ny + F.z[0] * nz,
+                            F.x[1] * nx + F.y[1] * ny + F.z[1] * nz,
+                            F.x[2] * nx + F.y[2] * ny + F.z[2] * nz, 0.52);
+          const q = place(F, origin, lx, ly, lz);
+          bag.add(q[0], q[1], q[2], col, sh);
+        }
+      }
+    }
+  }
+  // tight centre knot
+  for (let i = 0; i < 26; i++) {
+    const a = rnd() * PI * 2, r = rnd() * 0.035 * size;
+    const q = place(F, origin, Math.cos(a) * r, Math.sin(a) * r, -0.01 * size + rnd() * 0.05 * size);
+    bag.add(q[0], q[1], q[2], PAL.roseInner, 0.8);
+  }
+  // calyx under the rose
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * PI * 2;
+    for (let s = 0; s < 5; s++) {
+      const r = 0.05 * size + s * 0.012 * size;
+      const q = place(F, origin, Math.cos(a) * r, Math.sin(a) * r, -0.06 * size - s * 0.008 * size);
+      bag.add(q[0], q[1], q[2], PAL.leafDark, 0.8);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- leaf
+function buildLeaf(bag, rnd, origin, axis, roll, size) {
+  const F = frame(axis[0], axis[1], axis[2], roll);
+  const L = 0.40 * size, W = 0.095 * size, sp = 0.026;
+  for (let s = 0.03; s <= 1.0001; s += sp / L) {
+    const hw = W * Math.pow(Math.sin(PI * Math.pow(s, 0.9)), 0.6);
+    if (hw < 0.004) continue;
+    const steps = Math.max(1, Math.round((2 * hw) / sp));
+    for (let j = 0; j <= steps; j++) {
+      const t = -1 + (2 * j) / steps;
+      const lx = L * s;
+      const ly = t * hw;
+      const lz = -0.10 * size * s * s + 0.02 * size * Math.cos(s * 4);
+      const col = mix3(PAL.leafDark, PAL.leafMid, 0.45 + 0.55 * s);
+      const sh = shadeN(F.x[0] * 0.2 + F.z[0] * 0.9, F.x[1] * 0.2 + F.z[1] * 0.9, F.x[2] * 0.2 + F.z[2] * 0.9, 0.5);
+      const p = place(F, origin, lx, ly, lz);
+      bag.add(p[0], p[1], p[2], col, sh * (0.9 + 0.2 * rnd()));
+    }
+  }
+}
+
+// ---------------------------------------------------------------- wrap
+// Faceted paper cone: alternating flat panels that meet at creases, with a
+// scalloped top edge and an inner shell so it reads as paper, not a surface.
+function buildWrap(bag, rnd) {
+  const N = 11;
+  const yBot = -1.12, yTop = 0.20;
+  const rBot = 0.05, rIn = 0.60, rOut = 0.78;
+  const sp = 0.027;
+  const edgeR = (j) => (j % 2 === 0 ? rOut : rIn);
+  const edgeTop = (j) => yTop + (j % 2 === 0 ? 0.0 : 0.045) + ((j * 7) % 5) * 0.008;
+
+  for (let i = 0; i < N; i++) {
+    const a0 = (i / N) * PI * 2, a1 = ((i + 1) / N) * PI * 2;
+    const R0 = edgeR(i), R1 = edgeR(i + 1);
+    const T0 = edgeTop(i), T1 = edgeTop(i + 1);
+    const shadePanel = 0.70 + 0.30 * (((i * 3) % 4) / 3);
+    const rows = 62;
+    for (let v = 0; v <= rows; v++) {
+      const u = v / rows;
+      const yy0 = yBot + (T0 - yBot) * u;
+      const yy1 = yBot + (T1 - yBot) * u;
+      const r0 = rBot + (R0 - rBot) * Math.pow(u, 0.86);
+      const r1 = rBot + (R1 - rBot) * Math.pow(u, 0.86);
+      const x0 = Math.cos(a0) * r0, z0 = Math.sin(a0) * r0;
+      const x1 = Math.cos(a1) * r1, z1 = Math.sin(a1) * r1;
+      const y0 = yy0, y1 = yy1;
+      const len = Math.hypot(x1 - x0, z1 - z0, y1 - y0);
+      const steps = Math.max(2, Math.round(len / sp));
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t, y = y0 + (y1 - y0) * t;
+        const crinkle = 1 + 0.012 * Math.sin(v * 2.3 + i * 1.7);
+        const rr = Math.hypot(x, z) * crinkle;
+        const ang = Math.atan2(z, x);
+        const px = Math.cos(ang) * rr, pz = Math.sin(ang) * rr;
+        let col = mix3(PAL.wrapDark, PAL.wrap, 0.30 + 0.70 * smooth(0, 0.30, u));
+        col = mix3(col, PAL.wrapLight, 0.30 + 0.45 * u);
+        const face = 0.55 + 0.45 * Math.abs(Math.cos(a0 + (a1 - a0) * t - 0.6));
+        const sh = shadeN(Math.cos(ang), 0.40, Math.sin(ang), 0.55) * shadePanel * (0.82 + 0.18 * face);
+        bag.add(px, y, pz, col, sh);
+        if (u > 0.12 && v % 2 === 0 && v < rows - 2) {
+          const ir = 0.975;
+          bag.add(px * ir, y, pz * ir, mix3(col, PAL.wrapDark, 0.55), sh * 0.55);
+        }
+      }
+    }
+    // crease line: a darker, slightly proud ridge down the seam
+    for (let v = 0; v <= rows; v += 2) {
+      const u = v / rows;
+      const r0 = rBot + (R0 - rBot) * Math.pow(u, 0.86);
+      bag.add(Math.cos(a0) * r0 * 1.008, yBot + (T0 - yBot) * u, Math.sin(a0) * r0 * 1.008,
+        mix3(PAL.wrap, PAL.wrapLight, 0.5), 0.9);
+    }
+  }
+  // scalloped rim: two rows of voxels following the top edge
+  for (let i = 0; i < N; i++) {
+    const a0 = (i / N) * PI * 2, a1 = ((i + 1) / N) * PI * 2;
+    const R0 = edgeR(i) * 1.02, R1 = edgeR(i + 1) * 1.02;
+    const T0 = edgeTop(i), T1 = edgeTop(i + 1);
+    const steps = 26;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const x = Math.cos(a0) * R0 + (Math.cos(a1) * R1 - Math.cos(a0) * R0) * t;
+      const z = Math.sin(a0) * R0 + (Math.sin(a1) * R1 - Math.sin(a0) * R0) * t;
+      const y = T0 + (T1 - T0) * t;
+      for (let m = 0; m < 2; m++) {
+        bag.add(x, y + 0.012 * m, z, mix3(PAL.wrapLight, PAL.wrap, 0.35 * m), 0.95 - 0.1 * m);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- ribbon bow
+// Puffy loops + knot + two hanging tails, all built as thick ribbon tubes.
+function buildBow(bag, rnd) {
+  const cy = -1.14;
+  const tube = (cx, cyy, rx, ry, tiltZ, thick, colBase) => {
+    const N = 200;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * PI * 2;
+      const x0 = rx * Math.cos(a), y0 = ry * Math.sin(a);
+      const c = Math.cos(tiltZ), sn = Math.sin(tiltZ);
+      const px = cx + x0 * c - y0 * sn;
+      const py = cyy + x0 * sn + y0 * c;
+      const bulge = 0.55 + 0.45 * Math.sin(a);
+      for (let k = -1; k <= 1; k++) {
+        for (let m = -1; m <= 1; m++) {
+          const z = k * thick * 0.55;
+          const rr = 1 + m * 0.16;
+          const col = mix3(PAL.ribbonShade, PAL.ribbon, 0.35 + 0.6 * bulge - 0.18 * Math.abs(k));
+          bag.add(cx + (px - cx) * rr, cyy + (py - cyy) * rr, z, col,
+            shadeN(0.25 * Math.cos(a), 0.35, 0.9, 0.68));
+        }
+      }
+    }
+  };
+  tube(0.27, cy + 0.17, 0.20, 0.13, 0.22, 0.08, PAL.ribbon);
+  tube(-0.27, cy + 0.17, 0.20, 0.13, -0.22, 0.08, PAL.ribbon);
+  tube(0.15, cy + 0.06, 0.14, 0.09, 0.26, 0.065, PAL.ribbonShade);
+  tube(-0.15, cy + 0.06, 0.14, 0.09, -0.26, 0.065, PAL.ribbonShade);
+
+  // knot
+  for (let i = 0; i < 220; i++) {
+    const a = rnd() * PI * 2, b = Math.acos(2 * rnd() - 1);
+    const r = 0.062 * Math.pow(rnd(), 0.4);
+    bag.add(Math.sin(b) * Math.cos(a) * r, cy + 0.08 + Math.cos(b) * r * 0.85, Math.sin(b) * Math.sin(a) * r * 0.9,
+      mix3(PAL.ribbonShade, PAL.ribbon, 0.75), shadeN(0, 0.55, 1, 0.82));
+  }
+
+  // two tails, wide flat ribbons with a soft wave
+  for (let sgn = -1; sgn <= 1; sgn += 2) {
+    for (let i = 0; i < 44; i++) {
+      const u = i / 43;
+      const x = sgn * (0.03 + 0.20 * u * u + 0.03 * Math.sin(u * 3));
+      const y = cy + 0.02 - 0.40 * u;
+      const z = 0.03 * Math.sin(u * 4 + sgn);
+      const w = 0.10 * (1 - 0.2 * u);
+      for (let k = -1; k <= 1; k++) {
+        for (let j = 0; j < 2; j++) {
+          bag.add(x + k * w * 0.5, y, z + j * 0.018 - 0.009,
+            mix3(PAL.ribbonShade, PAL.ribbon, 0.62 - 0.18 * Math.abs(k)),
+            shadeN(0, 0.25, 1, 0.74 - 0.1 * Math.abs(k)));
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- butterfly
+// Small voxel butterfly. Local frame: x = wing span (right positive), y = up,
+// z = nose. aWing carries the side so the shader can fold each wing about the
+// body axis; the body itself is a stubby chain of cubes with antennae.
+function buildButterfly() {
+  const rnd = mulberry32(4242);
+  const pos = [], col = [], wing = [];
+  const put = (x, y, z, c, w, sh) => {
+    const s = sh === undefined ? 1 : sh;
+    pos.push(x, y, z);
+    col.push(clamp(c[0] * s, 0, 1), clamp(c[1] * s, 0, 1), clamp(c[2] * s, 0, 1));
+    wing.push(w);
+  };
+  const sp = 0.0155;
+
+  for (let side = -1; side <= 1; side += 2) {
+    // fore wing: narrow at the body, widest past the middle, swept to a point
+    const rows = 11;
+    for (let i = 0; i <= rows; i++) {
+      const t = i / rows;
+      const x = side * (0.012 + 0.138 * t);
+      const zTop = 0.024 + 0.008 * t;
+      const zBot = t < 0.70
+        ? -0.014 - 0.080 * (t / 0.70)
+        : -0.094 + 0.126 * Math.pow((t - 0.70) / 0.30, 1.5);
+      const y = 0.006 + 0.048 * Math.pow(t, 1.9);
+      const chord = zTop - zBot;
+      const steps = Math.max(1, Math.round(chord / sp));
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;                       // 0 trailing edge -> 1 leading edge
+        const z = zBot + chord * u;
+        let c = mix3(PAL.bfWing1, PAL.bfWing2, 0.10 + 0.75 * t);
+        if (u < 0.16) c = mix3(c, PAL.bfPale, 0.42);
+        if (u > 0.94) c = mix3(c, PAL.bfDeep, 0.30);
+        if (t > 0.88) c = mix3(c, PAL.bfPale, 0.36);
+        if (t > 0.42 && t < 0.60 && u > 0.50 && u < 0.74) c = mix3(c, PAL.bfNavy, 0.50);
+        if (t < 0.16) c = mix3(c, PAL.bfDeep, 0.40);
+        put(x, y, z, c, side, 0.94 + 0.12 * rnd());
+      }
+    }
+    // hind wing: a rounded lobe set back, leaving a notch under the fore wing
+    const rows2 = 8;
+    for (let i = 0; i <= rows2; i++) {
+      const t = i / rows2;
+      const x = side * (0.010 + 0.092 * t);
+      const zTop = -0.040 - 0.016 * t;
+      const zBot = zTop - 0.092 * Math.pow(Math.sin(PI * Math.pow(t, 0.55)), 0.85);
+      const y = 0.005 + 0.026 * Math.pow(t, 1.9);
+      const chord = Math.max(0.001, zTop - zBot);
+      const steps = Math.max(1, Math.round(chord / sp));
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        const z = zBot + chord * u;
+        let c = mix3(PAL.bfWing1, PAL.bfWing2, 0.06 + 0.60 * t);
+        if (u < 0.22) c = mix3(c, PAL.bfPale, 0.34);
+        if (t > 0.80) c = mix3(c, PAL.bfPale, 0.26);
+        if (t < 0.18) c = mix3(c, PAL.bfDeep, 0.34);
+        put(x, y, z, c, side, 0.92 + 0.14 * rnd());
+      }
+    }
+  }
+
+  // body: a tapered chain of cubes along z, nose and tail poking past the wings
+  for (let i = 0; i <= 15; i++) {
+    const z = -0.072 + (0.158 * i) / 15;
+    const k = Math.abs(i / 15 - 0.55);
+    const rad = 0.0150 * (1 - 0.55 * k * k * 3.2);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 1) continue;
+        const c = dy > 0 ? PAL.bfBodyTop : (dy < 0 ? PAL.bfNavy : PAL.bfBody);
+        put(dx * rad, dy * rad + 0.004, z, c, 0, 1.0);
+      }
+    }
+  }
+  // head
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      put(dx * 0.012, dy * 0.012 + 0.005, 0.094, dy > 0 ? PAL.bfBodyTop : PAL.bfBody, 0, 1.05);
+    }
+  }
+  // antennae
+  for (let side = -1; side <= 1; side += 2) {
+    for (let i = 1; i <= 5; i++) {
+      const u = i / 5;
+      put(side * (0.004 + 0.028 * u), 0.013 + 0.038 * u, 0.098 + 0.042 * u, PAL.bfNavy, 0, 0.92);
+    }
+  }
+
+  return { count: wing.length, pos: Float32Array.from(pos), col: Float32Array.from(col), wing: Float32Array.from(wing) };
+}
+
+// ---------------------------------------------------------------- scene
+function axisFrom(yaw, tilt) {
+  return [Math.sin(tilt) * Math.cos(yaw), Math.cos(tilt), Math.sin(tilt) * Math.sin(yaw)];
+}
+
+function buildBouquet(seed) {
+  const rnd = mulberry32(seed || 20241219);
+  const bag = new Bag(160000);
+
+  buildWrap(bag, rnd);
+  buildBow(bag, rnd);
+
+  // solid green core so the head never shows daylight through it
+  for (let i = 0; i < 2400; i++) {
+    const a = rnd() * PI * 2;
+    const b = Math.acos(2 * rnd() - 1);
+    const r = 0.30 + rnd() * 0.34;
+    const x = Math.sin(b) * Math.cos(a) * r;
+    const z = Math.sin(b) * Math.sin(a) * r;
+    const y = 0.52 + Math.cos(b) * r * 0.95;
+    bag.add(x, y, z, mix3(PAL.leafDark, PAL.leafMid, rnd() * 0.7), 0.5 + 0.3 * rnd());
+  }
+
+  const lilies = [
+    { yaw: 0.10, tilt: 1.02, r: 0.546, y: 0.26, s: 1.20 },
+    { yaw: 0.72, tilt: 0.92, r: 0.484, y: 0.48, s: 1.16 },
+    { yaw: 1.32, tilt: 1.06, r: 0.562, y: 0.28, s: 1.12 },
+    { yaw: 1.98, tilt: 0.86, r: 0.452, y: 0.54, s: 1.18 },
+    { yaw: 2.58, tilt: 1.04, r: 0.546, y: 0.30, s: 1.14 },
+    { yaw: 3.20, tilt: 0.90, r: 0.468, y: 0.50, s: 1.20 },
+    { yaw: 3.84, tilt: 1.02, r: 0.554, y: 0.27, s: 1.10 },
+    { yaw: 4.44, tilt: 0.88, r: 0.460, y: 0.52, s: 1.16 },
+    { yaw: 5.10, tilt: 1.05, r: 0.546, y: 0.29, s: 1.12 },
+    { yaw: 5.72, tilt: 0.90, r: 0.476, y: 0.50, s: 1.18 },
+    { yaw: 2.10, tilt: 0.34, r: 0.172, y: 0.80, s: 1.00 },
+    { yaw: 5.30, tilt: 0.30, r: 0.156, y: 0.84, s: 0.96 },
+    { yaw: 0.95, tilt: 0.55, r: 0.300, y: 0.70, s: 1.04 },
+    { yaw: 3.90, tilt: 0.52, r: 0.292, y: 0.72, s: 1.00 },
+  ];
+  for (const l of lilies) {
+    const o = [Math.cos(l.yaw) * l.r * 1.34, l.y * 1.06 + 0.04, Math.sin(l.yaw) * l.r * 1.34];
+    buildLily(bag, rnd, o, axisFrom(l.yaw, l.tilt * 0.66), rnd() * 6.28, l.s * 1.00, 0.94 + 0.12 * rnd());
+  }
+
+  const roses = [
+    { yaw: 0.42, tilt: 0.78, r: 0.343, y: 0.34, s: 1.24, c: true },
+    { yaw: 1.66, tilt: 0.74, r: 0.312, y: 0.36, s: 1.30, c: true },
+    { yaw: 2.90, tilt: 0.80, r: 0.328, y: 0.33, s: 1.22, c: false },
+    { yaw: 4.10, tilt: 0.76, r: 0.320, y: 0.35, s: 1.28, c: true },
+    { yaw: 5.36, tilt: 0.78, r: 0.335, y: 0.34, s: 1.24, c: false },
+    { yaw: 1.02, tilt: 0.30, r: 0.125, y: 0.62, s: 1.10, c: true },
+    { yaw: 3.52, tilt: 0.26, r: 0.117, y: 0.64, s: 1.06, c: false },
+    { yaw: 4.72, tilt: 0.32, r: 0.133, y: 0.60, s: 1.08, c: true },
+  ];
+  for (const r of roses) {
+    const o = [Math.cos(r.yaw) * r.r * 1.30, r.y * 1.05 + 0.03, Math.sin(r.yaw) * r.r * 1.30];
+    buildRose(bag, rnd, o, axisFrom(r.yaw, r.tilt * 0.70), rnd() * 6.28, r.s * 1.24, r.c);
+  }
+
+  for (let i = 0; i < 9; i++) {
+    const yaw = (i / 9) * 6.28 + rnd() * 0.3;
+    const tilt = 1.52 + rnd() * 0.22;
+    const r = 0.62 + rnd() * 0.10;
+    const o = [Math.cos(yaw) * r, 0.02 + rnd() * 0.12, Math.sin(yaw) * r];
+    buildLeaf(bag, rnd, o, axisFrom(yaw, tilt), rnd() * 6.28, 0.62 + rnd() * 0.22);
+  }
+
+  return finish(bag, rnd);
+}
+
+function buildSingleRose(seed) {
+  const rnd = mulberry32(seed || 7);
+  const bag = new Bag(80000);
+  buildRose(bag, rnd, [0, 0, 0], [0.42, 0.74, 0.52], 0.6, 2.55, false);
+  return finish(bag, rnd);
+}
+
+// random start cloud + delays, bottom-up reveal
+function finish(bag, rnd) {
+  const n = bag.n;
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  const start = new Float32Array(n * 3);
+  const delay = new Float32Array(n);
+  const scale = new Float32Array(n);
+  let minY = 1e9, maxY = -1e9, minR = 1e9, maxR = 0, maxX = 0, maxZ = 0;
+  const hx = 0, hy = 0.45, hz = 0;
+  for (let i = 0; i < n; i++) {
+    const x = bag.p[i * 3], y = bag.p[i * 3 + 1], z = bag.p[i * 3 + 2];
+    pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
+    // interior ambient occlusion: voxels buried in the head sit in shadow
+    const dh = Math.hypot(x - hx, y - hy, z - hz);
+    const ao = 0.64 + 0.36 * smooth(0.10, 0.60, dh);
+    const nz = 0.94 + 0.12 * (((Math.sin(x * 61.7 + y * 37.1 + z * 91.3) * 43758.5) % 1 + 1) % 1);
+    col[i * 3] = bag.c[i * 3] * ao * nz;
+    col[i * 3 + 1] = bag.c[i * 3 + 1] * ao * nz;
+    col[i * 3 + 2] = bag.c[i * 3 + 2] * ao * nz;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    const rr = Math.hypot(x, z);
+    if (rr < minR) minR = rr;
+    if (rr > maxR) maxR = rr;
+    if (Math.abs(x) > maxX) maxX = Math.abs(x);
+    if (Math.abs(z) > maxZ) maxZ = Math.abs(z);
+    // start: swirling cloud around the object
+    const a = rnd() * PI * 2;
+    const R = 1.5 + rnd() * 3.4;
+    const hh = (rnd() - 0.45) * 3.2;
+    start[i * 3] = Math.cos(a) * R;
+    start[i * 3 + 1] = y * 0.35 + hh;
+    start[i * 3 + 2] = Math.sin(a) * R;
+    scale[i] = 0.85 + rnd() * 0.3;
+  }
+  for (let i = 0; i < n; i++) {
+    const y = pos[i * 3 + 1];
+    const up = (y - minY) / Math.max(0.001, maxY - minY);
+    delay[i] = 0.62 * (1 - up) + rnd() * 0.55;
+  }
+  let cx = 0, cy = 0, cz = 0;
+  for (let i = 0; i < n; i++) { cx += pos[i * 3]; cy += pos[i * 3 + 1]; cz += pos[i * 3 + 2]; }
+  cx /= n; cy /= n; cz /= n;
+  let rad = 0;
+  for (let i = 0; i < n; i++) {
+    const d = Math.hypot(pos[i * 3] - cx, pos[i * 3 + 1] - cy, pos[i * 3 + 2] - cz);
+    if (d > rad) rad = d;
+  }
+  return { count: n, pos, col, start, delay, scale, center: [cx, cy, cz], radius: rad, minY, maxY, halfW: Math.max(maxX, maxZ), halfH: (maxY - minY) / 2 };
+}
+
+// ---------------------------------------------------------------- GL
+const VS = `#version 300 es
+layout(location=0) in vec3 aCorner;
+layout(location=1) in vec3 aTarget;
+layout(location=2) in vec3 aStart;
+layout(location=3) in vec3 aColor;
+layout(location=4) in float aDelay;
+layout(location=5) in float aScale;
+uniform mat4 uProj, uView, uModel;
+uniform float uTime, uVoxel, uAssemble, uFade, uFog0, uFog1;
+out vec3 vColor;
+void main(){
+  float dur = 1.55;
+  float t = clamp((uTime * uAssemble - aDelay) / dur, 0.0, 1.0);
+  float e = 1.0 - pow(1.0 - t, 3.0);
+  vec3 pos = mix(aStart, aTarget, e);
+  float ang = (1.0 - e) * 1.35;
+  float c = cos(ang), s = sin(ang);
+  pos.xz = mat2(c, -s, s, c) * pos.xz;
+  float sc = mix(0.30, 1.0, e) * aScale;
+  vec3 world = (uModel * vec4(pos, 1.0)).xyz + aCorner * uVoxel * sc;
+  vec4 vpos = uView * vec4(world, 1.0);
+  float fog = smoothstep(uFog0, uFog1, -vpos.z);
+  vColor = mix(aColor * mix(0.5, 1.0, e), vec3(0.0), fog) * uFade;
+  gl_Position = uProj * vpos;
+}`;
+
+const FS = `#version 300 es
+precision mediump float;
+in vec3 vColor;
+out vec4 outColor;
+void main(){ outColor = vec4(vColor, 1.0); }`;
+
+// Butterfly: same voxel cube, but each instance carries a wing side so the
+// wing plates fold about the body axis before the body transform is applied.
+const BVS = `#version 300 es
+layout(location=0) in vec3 aCorner;
+layout(location=1) in vec3 aPos;
+layout(location=2) in vec3 aColor;
+layout(location=3) in float aWing;
+uniform mat4 uProj, uView;
+uniform vec3 uR, uU, uF, uOrigin;
+uniform float uVoxel, uFlap, uFade;
+out vec3 vColor;
+void main(){
+  float a = uFlap * aWing;
+  float c = cos(a), s = sin(a);
+  vec3 q = vec3(aPos.x * c - aPos.y * s, aPos.x * s + aPos.y * c, aPos.z);
+  vec3 w = uOrigin + uR * (q.x + aCorner.x * uVoxel)
+                     + uU * (q.y + aCorner.y * uVoxel)
+                     + uF * (q.z + aCorner.z * uVoxel);
+  vColor = aColor * uFade;
+  gl_Position = uProj * (uView * vec4(w, 1.0));
+}`;
+
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+
+function lookAt(eye, target, up) {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+  let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+  l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]), 1,
+  ]);
+}
+
+function rotY(a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+}
+
+function cubeCorners() {
+  const f = [
+    [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]],
+    [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]],
+    [[-1, 1, -1], [-1, 1, 1], [1, 1, 1], [1, 1, -1]],
+    [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]],
+    [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]],
+    [[-1, -1, 1], [-1, 1, 1], [-1, 1, -1], [-1, -1, -1]],
+  ];
+  const out = [];
+  for (const q of f) {
+    const idx = [0, 1, 2, 0, 2, 3];
+    for (const i of idx) out.push(q[i][0] * 0.5, q[i][1] * 0.5, q[i][2] * 0.5);
+  }
+  return new Float32Array(out);
+}
+
+function mountBouquet(canvas, opts) {
+  opts = opts || {};
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+  if (!gl) return null;
+
+  const data = opts.mode === 'rose' ? buildSingleRose(opts.seed) : buildBouquet(opts.seed);
+  const n = data.count;
+
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || 'shader');
+    gl.attachShader(prog, sh);
+  }
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
+  gl.useProgram(prog);
+
+  const vaoMain = gl.createVertexArray();
+  gl.bindVertexArray(vaoMain);
+  const cornerBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cornerBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, cubeCorners(), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+  const inst = new Float32Array(n * 11);
+  for (let i = 0; i < n; i++) {
+    const o = i * 11;
+    inst[o] = data.pos[i * 3]; inst[o + 1] = data.pos[i * 3 + 1]; inst[o + 2] = data.pos[i * 3 + 2];
+    inst[o + 3] = data.start[i * 3]; inst[o + 4] = data.start[i * 3 + 1]; inst[o + 5] = data.start[i * 3 + 2];
+    inst[o + 6] = data.col[i * 3]; inst[o + 7] = data.col[i * 3 + 1]; inst[o + 8] = data.col[i * 3 + 2];
+    inst[o + 9] = data.delay[i];
+    inst[o + 10] = data.scale[i];
+  }
+  const instBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, inst, gl.STATIC_DRAW);
+  const stride = 44;
+  const spec = [[1, 3, 0], [2, 3, 12], [3, 3, 24], [4, 1, 36], [5, 1, 40]];
+  for (const [loc, size, off] of spec) {
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off);
+    gl.vertexAttribDivisor(loc, 1);
+  }
+
+  // ---- butterfly: its own program, instance buffer and vertex array
+  const bf = buildButterfly();
+  const bfProg = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, BVS], [gl.FRAGMENT_SHADER, FS]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || 'butterfly shader');
+    gl.attachShader(bfProg, sh);
+  }
+  gl.linkProgram(bfProg);
+  if (!gl.getProgramParameter(bfProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(bfProg) || 'butterfly link');
+
+  const bfInst = new Float32Array(bf.count * 7);
+  for (let i = 0; i < bf.count; i++) {
+    const o = i * 7;
+    bfInst[o] = bf.pos[i * 3]; bfInst[o + 1] = bf.pos[i * 3 + 1]; bfInst[o + 2] = bf.pos[i * 3 + 2];
+    bfInst[o + 3] = bf.col[i * 3]; bfInst[o + 4] = bf.col[i * 3 + 1]; bfInst[o + 5] = bf.col[i * 3 + 2];
+    bfInst[o + 6] = bf.wing[i];
+  }
+  const bfBuf = gl.createBuffer();
+  const vaoB = gl.createVertexArray();
+  gl.bindVertexArray(vaoB);
+  gl.bindBuffer(gl.ARRAY_BUFFER, cornerBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bfBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, bfInst, gl.STATIC_DRAW);
+  const bfSpec = [[1, 3, 0], [2, 3, 12], [3, 1, 24]];
+  for (const [loc, size, off] of bfSpec) {
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 28, off);
+    gl.vertexAttribDivisor(loc, 1);
+  }
+  gl.bindVertexArray(null);
+
+  const bu = {
+    proj: gl.getUniformLocation(bfProg, 'uProj'),
+    view: gl.getUniformLocation(bfProg, 'uView'),
+    r: gl.getUniformLocation(bfProg, 'uR'),
+    u: gl.getUniformLocation(bfProg, 'uU'),
+    f: gl.getUniformLocation(bfProg, 'uF'),
+    o: gl.getUniformLocation(bfProg, 'uOrigin'),
+    voxel: gl.getUniformLocation(bfProg, 'uVoxel'),
+    flap: gl.getUniformLocation(bfProg, 'uFlap'),
+    fade: gl.getUniformLocation(bfProg, 'uFade'),
+  };
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(0, 0, 0, 1);
+
+  const u = {
+    proj: gl.getUniformLocation(prog, 'uProj'),
+    view: gl.getUniformLocation(prog, 'uView'),
+    model: gl.getUniformLocation(prog, 'uModel'),
+    time: gl.getUniformLocation(prog, 'uTime'),
+    voxel: gl.getUniformLocation(prog, 'uVoxel'),
+    assemble: gl.getUniformLocation(prog, 'uAssemble'),
+    fade: gl.getUniformLocation(prog, 'uFade'),
+    fog0: gl.getUniformLocation(prog, 'uFog0'),
+    fog1: gl.getUniformLocation(prog, 'uFog1'),
+  };
+
+  // ---------------------------------------------------------- butterfly flight
+  const BF_Y = -0.46;                 // perch height on the paper
+  const BF_CYC = 31.0;                // one flight cycle, seconds
+  const BF_A0 = 18.4, BF_A1 = 21.2;   // settle down
+  const BF_T0 = 24.8, BF_T1 = 27.9;   // take off again
+  let bfProj = null, bfView = null, bfYawPrev = 0, bfBank = 0, frameDt = 1 / 60, bfScale = 1;
+
+  function flightPos(t) {
+    const a = t * 0.40 + 0.85 * Math.sin(t * 0.21) + 0.55;
+    const R = (1.34 + 0.12 * Math.sin(t * 0.26 + 1.1)) * bfScale;
+    return [
+      Math.cos(a) * R,
+      0.78 + 0.12 * Math.sin(t * 0.45 + 0.3) + 0.03 * Math.sin(t * 1.27),
+      Math.sin(a) * R * 0.96,
+    ];
+  }
+
+  function perchOf(camYaw) {
+    const ang = camYaw + 0.62;
+    const yBot = -1.12, yTop = 0.20, rBot = 0.05, rOut = 0.78;
+    const uu = clamp((BF_Y - yBot) / (yTop - yBot), 0, 1);
+    const r = (rBot + (rOut - rBot) * Math.pow(uu, 0.86)) * 1.02;
+    const drdy = ((rOut - rBot) * 0.86 * Math.pow(uu, -0.14)) / (yTop - yBot);
+    const n = norm3([Math.cos(ang), -drdy, Math.sin(ang)]);
+    return {
+      ang, n, yaw: -ang,
+      p: [Math.cos(ang) * r + n[0] * 0.016, BF_Y + n[1] * 0.016, Math.sin(ang) * r + n[2] * 0.016],
+    };
+  }
+
+  function quad(p0, p1, p2, w) {
+    const a = (1 - w) * (1 - w), b = 2 * (1 - w) * w, c = w * w;
+    return [p0[0] * a + p1[0] * b + p2[0] * c, p0[1] * a + p1[1] * b + p2[1] * c, p0[2] * a + p1[2] * b + p2[2] * c];
+  }
+
+  function bflyState(t, camYaw) {
+    const p = ((t % BF_CYC) + BF_CYC) % BF_CYC;
+    const perch = perchOf(camYaw);
+    const fp = flightPos(t);
+    const fa = flightPos(t - 0.09), fb = flightPos(t + 0.09);
+    const v = norm3([fb[0] - fa[0], fb[1] - fa[1], fb[2] - fa[2]]);
+    const flyYaw = Math.atan2(v[0], v[2]);
+    const flyPitch = Math.asin(clamp(v[1], -1, 1)) * 0.75;
+
+    let pos, yaw, pitch, up, wLand;
+    if (p < BF_A0 || p >= BF_T1) {
+      pos = fp; yaw = flyYaw; pitch = flyPitch; up = [0, 1, 0]; wLand = 0;
+    } else if (p < BF_A1) {
+      const w = smooth(BF_A0, BF_A1, p);
+      pos = quad(fp, [Math.cos(perch.ang) * 1.34 * bfScale, 0.22, Math.sin(perch.ang) * 1.34 * bfScale], perch.p, w);
+      const dw = smooth(0.5, 1.0, w);
+      yaw = flyYaw + wrapAngle(perch.yaw - flyYaw) * dw;
+      pitch = lerp(flyPitch, 0.12, dw);
+      up = [lerp(0, perch.n[0], dw), lerp(1, perch.n[1], dw), lerp(0, perch.n[2], dw)];
+      wLand = w;
+    } else if (p < BF_T0) {
+      pos = [perch.p[0], perch.p[1] + 0.004 * Math.sin(t * 1.7), perch.p[2]];
+      yaw = perch.yaw; pitch = 0.12; up = perch.n; wLand = 1;
+    } else {
+      const w = smooth(BF_T0, BF_T1, p);
+      pos = quad(perch.p, [Math.cos(perch.ang) * 1.20 * bfScale, 0.50, Math.sin(perch.ang) * 1.20 * bfScale], fp, w);
+      const dw = smooth(0.0, 0.45, w);
+      yaw = perch.yaw + wrapAngle(flyYaw - perch.yaw) * dw;
+      pitch = lerp(0.12, flyPitch, dw);
+      up = [lerp(perch.n[0], 0, dw), lerp(perch.n[1], 1, dw), lerp(perch.n[2], 0, dw)];
+      wLand = 1 - w;
+    }
+
+    // wings: quick flutter in the air, held open and swaying at rest
+    const wFlap = 2 * PI * 4.2 + 0.9 * Math.sin(t * 0.51);
+    const flyFlap = 0.40 + 0.60 * Math.sin(wFlap * t) * (0.86 + 0.14 * Math.sin(t * 0.37));
+    const restFlap = 0.30 + 0.06 * Math.sin(t * 1.15) + 0.03 * Math.sin(t * 3.3);
+    let wf;
+    if (p < BF_A0 || p >= BF_T1) wf = 0;
+    else if (p < BF_A1) wf = smooth(0.80, 1.0, (p - BF_A0) / (BF_A1 - BF_A0));
+    else if (p < BF_T0) wf = 1;
+    else wf = 1 - smooth(BF_T0, BF_T0 + 1.3, p);
+
+    return { pos, yaw, pitch, up, wLand, flap: lerp(flyFlap, restFlap, wf), fade: smooth(0.7, 2.0, t) };
+  }
+
+  function drawButterfly(t, camYaw) {
+    const s = bflyState(t, camYaw);
+    if (s.fade <= 0.002) return;
+    const dyaw = wrapAngle(s.yaw - bfYawPrev);
+    bfYawPrev = s.yaw;
+    const rate = frameDt > 0 ? dyaw / frameDt : 0;
+    bfBank += (clamp(-rate * 0.16, -0.55, 0.55) - bfBank) * Math.min(1, frameDt * 5);
+
+    const cp = Math.cos(s.pitch), sp = Math.sin(s.pitch);
+    const f = [Math.sin(s.yaw) * cp, sp, Math.cos(s.yaw) * cp];
+    let u = norm3(s.up);
+    const d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+    u = norm3([u[0] - f[0] * d, u[1] - f[1] * d, u[2] - f[2] * d]);
+    const r = cross3(u, f);
+
+    const bank = bfBank * (1 - s.wLand);
+    const cb = Math.cos(bank), sb = Math.sin(bank);
+    const r2 = [r[0] * cb - u[0] * sb, r[1] * cb - u[1] * sb, r[2] * cb - u[2] * sb];
+    const u2 = [u[0] * cb + r[0] * sb, u[1] * cb + r[1] * sb, u[2] * cb + r[2] * sb];
+
+    gl.useProgram(bfProg);
+    gl.uniformMatrix4fv(bu.proj, false, bfProj);
+    gl.uniformMatrix4fv(bu.view, false, bfView);
+    gl.uniform3fv(bu.r, r2);
+    gl.uniform3fv(bu.u, u2);
+    gl.uniform3fv(bu.f, f);
+    gl.uniform3fv(bu.o, s.pos);
+    gl.uniform1f(bu.voxel, 0.0168);
+    gl.uniform1f(bu.flap, s.flap);
+    gl.uniform1f(bu.fade, s.fade);
+    gl.bindVertexArray(vaoB);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, bf.count);
+    gl.bindVertexArray(null);
+  }
+
+  const still = !!opts.still;
+  const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const voxel = opts.voxel || 0.0278;
+  let yaw = opts.yaw !== undefined ? opts.yaw : 0.55;
+  let pitch = opts.pitch !== undefined ? opts.pitch : 0.05;
+  let vYaw = 0, vPitch = 0;
+  let dragging = false, lastX = 0, lastY = 0, idleAt = 0;
+  let t0 = performance.now() - (opts.startAt || 0) * 1000;
+  let assemblyStart = reduced || still ? -100 : 0.15;
+  let time = 0, last = performance.now();
+
+  const target = [0, (data.minY + data.maxY) / 2, 0];
+  const radius = data.radius;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    return w / h;
+  }
+
+  function draw() {
+    const aspect = resize();
+    const fovy = opts.fov || 0.72;
+    const halfW = (data.halfW || radius) * 1.06;
+    const halfH = (data.halfH || radius) * 1.18;
+    const t2 = Math.tan(fovy / 2);
+    const fitH = halfH / t2;
+    const fitW = halfW / (t2 * aspect);
+    const baseZoom = opts.zoom || 0.94;
+    const dist = Math.max(fitH, fitW) * baseZoom;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const eye = [
+      target[0] + Math.sin(yaw) * cp * dist,
+      target[1] + sp * dist,
+      target[2] + Math.cos(yaw) * cp * dist,
+    ];
+    const projM = perspective(fovy, aspect, 0.05, 60);
+    const viewM = lookAt(eye, target, [0, 1, 0]);
+    gl.useProgram(prog);
+    gl.bindVertexArray(vaoMain);
+    gl.uniformMatrix4fv(u.proj, false, projM);
+    gl.uniformMatrix4fv(u.view, false, viewM);
+    gl.uniformMatrix4fv(u.model, false, rotY(0));
+    gl.uniform1f(u.time, still ? 1000 : time);
+    gl.uniform1f(u.voxel, voxel);
+    gl.uniform1f(u.assemble, 1);
+    gl.uniform1f(u.fade, 1);
+    gl.uniform1f(u.fog0, dist - radius * 1.5);
+    gl.uniform1f(u.fog1, dist + radius * 2.4);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, n);
+    gl.bindVertexArray(null);
+
+    bfProj = projM; bfView = viewM;
+    bfScale = clamp(0.52 + 0.48 * (aspect / 1.25), 0.62, 1.0);
+    drawButterfly(still ? 1000 : time, yaw);
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    frameDt = dt;
+    if (!dragging) {
+      yaw += vYaw * dt; pitch += vPitch * dt;
+      vYaw *= 0.94; vPitch *= 0.94;
+      if (!still && now - idleAt > 1400) yaw += dt * (reduced ? 0.05 : 0.17);
+    }
+    pitch = clamp(pitch, -0.5, 0.55);
+    time = still ? 1000 : (now - t0) / 1000 + assemblyStart;
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+
+  let raf = 0;
+  const down = (e) => {
+    dragging = true; idleAt = performance.now();
+    lastX = e.clientX; lastY = e.clientY; vYaw = 0; vPitch = 0;
+    canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
+  };
+  const move = (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    yaw -= dx * 0.008;
+    pitch += dy * 0.005;
+    vYaw = -dx * 0.35; vPitch = dy * 0.2;
+  };
+  const up = () => { dragging = false; idleAt = performance.now(); };
+
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.style.touchAction = 'none';
+  canvas.style.cursor = 'grab';
+
+  const onVis = () => { if (document.hidden) cancelAnimationFrame(raf); else { last = performance.now(); raf = requestAnimationFrame(loop); } };
+  document.addEventListener('visibilitychange', onVis);
+  window.addEventListener('resize', resize);
+
+  draw();
+  if (opts.startAt) { time = opts.startAt; draw(); }
+  raf = requestAnimationFrame(loop);
+
+  return {
+    count: n,
+    radius: radius,
+    debugTime() { return Math.round(time * 100) / 100; },
+    replay() { t0 = performance.now(); assemblyStart = 0.1; time = 0.1; draw(); if (raf) cancelAnimationFrame(raf); last = performance.now(); raf = requestAnimationFrame(loop); },
+    dispose() {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('pointerup', up);
+      document.removeEventListener('visibilitychange', onVis);
+    },
+  };
+}
+
+const canvas = document.getElementById('stage');
+let scene = null;
+try { const qs = new URLSearchParams(location.search);
+  scene = mountBouquet(canvas, { mode: 'bouquet', seed: 20241219, startAt: parseFloat(qs.get('t') || '0') || 0 }); } catch (e) { console.error(e); }
+if (!scene) {
+  document.body.innerHTML = '<p style="position:fixed;inset:0;display:grid;place-items:center;color:#c78ea2;font:14px monospace;text-align:center;padding:24px">This browser cannot draw WebGL2.</p>';
+}
+window.__dbg = () => 'n=' + (scene ? scene.count : -1);
+const btn = document.getElementById('replay');
+if (btn && scene) btn.addEventListener('click', () => scene.replay());
+setInterval(() => { if (scene) document.title = 'T' + scene.debugTime(); }, 100);
+</script>
+</body>
+</html>
