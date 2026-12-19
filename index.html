@@ -24,13 +24,6 @@
     background: radial-gradient(circle, rgba(233,120,164,0.13) 0%, rgba(120,20,60,0.05) 42%, rgba(0,0,0,0) 68%);
     filter: blur(6px);
   }
-  .hint {
-    position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%);
-    font: 400 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .22em;
-    text-transform: uppercase; color: #8a6572; opacity: 0; pointer-events: none;
-    animation: hint 6s ease forwards;
-  }
-  @keyframes hint { 0%,12% { opacity: 0 } 26%,64% { opacity: .8 } 100% { opacity: 0 } }
   .replay {
     position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 8px 13px;
     background: rgba(255,255,255,.03); border: 1px solid rgba(233,120,164,.22);
@@ -39,13 +32,11 @@
   }
   .replay:hover { background: rgba(233,120,164,.10); color: #f0b7c8; }
   .replay:focus-visible { outline: 2px solid #e978a4; outline-offset: 2px; }
-  @media (prefers-reduced-motion: reduce) { .hint { animation: none; opacity: .5 } }
 </style>
 </head>
 <body>
 <div class="glow"></div>
 <canvas id="stage" aria-label="A 3D voxel bouquet of pink lilies and roses, turning slowly"></canvas>
-<p class="hint">drag to turn</p>
 <button class="replay" id="replay" type="button">AGAIN</button>
 <noscript><p style="position:fixed;inset:0;display:grid;place-items:center;color:#c78ea2;font:14px monospace;text-align:center;padding:24px">This bouquet needs JavaScript and WebGL2 to draw itself.</p></noscript>
 <script type="module">
