@@ -930,13 +930,18 @@ function mountBouquet(canvas, opts) {
   const BF_T0 = 24.8, BF_T1 = 27.9;   // take off again
   let bfProj = null, bfView = null, bfYawPrev = 0, bfBank = 0, frameDt = 1 / 60, bfScale = 1;
 
-  function flightPos(t) {
+  // The flight loop is anchored to the camera, not the world: it circles on the
+  // near side of the bouquet, so the butterfly is never hidden behind the blooms
+  // or cut by the paper as the view turns.
+  function flightPos(t, camYaw) {
     const a = t * 0.40 + 0.85 * Math.sin(t * 0.21) + 0.55;
-    const R = (0.95 + 0.06 * Math.sin(t * 0.26 + 1.1)) * bfScale;
+    const R = (0.92 + 0.06 * Math.sin(t * 0.26 + 1.1)) * bfScale;
+    const lx = Math.cos(a) * R, lz = (0.62 + 0.34 * Math.sin(a * 0.5)) * R * 0.96;
+    const c = Math.cos(camYaw), s = Math.sin(camYaw);
     return [
-      Math.cos(a) * R,
-      2.62 + 0.14 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
-      Math.sin(a) * R * 0.96,
+      lx * c + lz * s,
+      2.30 + 0.20 * Math.sin(t * 0.45 + 0.3) + 0.04 * Math.sin(t * 1.27),
+      -lx * s + lz * c,
     ];
   }
 
@@ -961,8 +966,8 @@ function mountBouquet(canvas, opts) {
   function bflyState(t, camYaw) {
     const p = ((t % BF_CYC) + BF_CYC) % BF_CYC;
     const perch = perchOf(camYaw);
-    const fp = flightPos(t);
-    const fa = flightPos(t - 0.09), fb = flightPos(t + 0.09);
+    const fp = flightPos(t, camYaw);
+    const fa = flightPos(t - 0.09, camYaw), fb = flightPos(t + 0.09, camYaw);
     const v = norm3([fb[0] - fa[0], fb[1] - fa[1], fb[2] - fa[2]]);
     const flyYaw = Math.atan2(v[0], v[2]);
     const flyPitch = Math.asin(clamp(v[1], -1, 1)) * 0.75;
